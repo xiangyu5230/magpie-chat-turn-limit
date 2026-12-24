@@ -1,7 +1,8 @@
 // Magpie gateway middleware; no Node/Bun imports or network requests.
 // Install the package directory to include the durable request counter hook.
 // Options: { off: false, turnLimit: 100, modelItemLimit: 100,
-//            signalTokens: 1000000000, providers: [...], origins: [...] }
+//            signalTokens: 1000000000, providers: [...], origins: [...],
+//            pirtenCompactionModel: "", pirtenCompactionSources: [] }
 // See README for the default community relay scope and selector overrides.
 // After reply 100 (or the model-item limit), signal native auto-compaction.
 // Only total_tokens changes; upstream input/output/cache billing stays intact.
@@ -18,11 +19,11 @@ const MARKER = "__magpie_turn_limit";
 // Do not match name fragments: "apikey" is a particular relay, not any API key.
 const DEFAULT_PROVIDERS = [
   "chatflowsai", "omniai", "apikey", "https-apikey-casa-v1",
-  "xingchi", "xingchiapi",
+  "xingchi", "xingchiapi", "pirten",
 ];
 const DEFAULT_ORIGINS = [
   "https://ai.chatflowsai.com", "https://sub.omniai.cc", "https://apikey.casa",
-  "https://xingchiapi.com",
+  "https://xingchiapi.com", "https://free.pirten.com",
 ];
 const SUMMARY_PREFIX = "Another language model started to solve this problem and produced a summary of its thinking process.";
 const COMPACT_PROMPTS = [
@@ -141,24 +142,41 @@ export function historyUsage(body) {
   return { replies, modelItems };
 }
 
+function pirtenCompactionTarget(options, body) {
+  if (options.off || typeof options.pirtenCompactionModel !== "string") return "";
+  const target = options.pirtenCompactionModel.trim();
+  if (!target || typeof body.model !== "string") return "";
+  if (body.model.startsWith("pirten/")) return target;
+  const sources = Array.isArray(options.pirtenCompactionSources) ? options.pirtenCompactionSources : [];
+  return sources.some((source) => typeof source === "string" && source === body.model) ? target : "";
+}
+
 export function onRequest(body, ctx) {
   if (!object(ctx.state)) ctx.state = {};
   // Always overwrite request-local state; Magpie pools JS runtimes.
-  ctx.state[STATE_KEY] = object(body) && compactionRequest(body, ctx);
+  const compact = object(body) && compactionRequest(body, ctx);
+  ctx.state[STATE_KEY] = compact;
   ctx.state[COUNT_KEY] = 0;
   ctx.state[ITEMS_KEY] = 0;
-  if (!object(body) || !Object.prototype.hasOwnProperty.call(body, MARKER)) return;
-  const marker = body[MARKER];
-  if (object(marker) && marker.version === 1 && Number.isSafeInteger(marker.attempts) && marker.attempts > 0) {
-    ctx.state[COUNT_KEY] = marker.attempts;
-    // The hook already scanned this exact body; reuse its count. Older hooks
-    // omit it, so fall back to a local scan.
-    ctx.state[ITEMS_KEY] = Number.isSafeInteger(marker.modelItems) && marker.modelItems >= 0
-      ? marker.modelItems : historyUsage(body).modelItems;
+  if (!object(body)) return;
+  const hasMarker = Object.prototype.hasOwnProperty.call(body, MARKER);
+  const options = object(ctx.options) ? ctx.options : {};
+  const target = compact ? pirtenCompactionTarget(options, body) : "";
+  if (!hasMarker && !target) return;
+  if (hasMarker) {
+    const marker = body[MARKER];
+    if (object(marker) && marker.version === 1 && Number.isSafeInteger(marker.attempts) && marker.attempts > 0) {
+      ctx.state[COUNT_KEY] = marker.attempts;
+      // The hook already scanned this exact body; reuse its count. Older hooks
+      // omit it, so fall back to a local scan.
+      ctx.state[ITEMS_KEY] = Number.isSafeInteger(marker.modelItems) && marker.modelItems >= 0
+        ? marker.modelItems : historyUsage(body).modelItems;
+    }
   }
   // This is a private hook-to-middleware message, never an upstream API field.
   const clean = { ...body };
-  delete clean[MARKER];
+  if (hasMarker) delete clean[MARKER];
+  if (target) clean.model = target;
   return clean;
 }
 

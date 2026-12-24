@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { onRequest, onProvider, onResponse, onEvent, events } from "../session-turn-limit.middleware.mjs";
 
@@ -13,6 +14,12 @@ const context = (overrides = {}, request = {}) => {
   onRequest(request, ctx);
   return ctx;
 };
+
+test("exposes the Pirten compaction model in the plugin-page options template", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(manifest.magpie.options.pirtenCompactionModel, "");
+  assert.deepEqual(manifest.magpie.options.pirtenCompactionSources, []);
+});
 
 test("exports the provider hook and completion/error SSE event list", () => {
   assert.equal(typeof onProvider, "function");
@@ -92,6 +99,7 @@ const relayScope = [
   { ids: ["omniai"], origins: ["https://sub.omniai.cc"] },
   { ids: ["apikey", "https-apikey-casa-v1"], origins: ["https://apikey.casa"] },
   { ids: ["xingchi", "xingchiapi"], origins: ["https://xingchiapi.com"] },
+  { ids: ["pirten"], origins: ["https://free.pirten.com"] },
 ];
 
 for (const { ids, origins } of relayScope) {
@@ -114,6 +122,57 @@ for (const { ids, origins } of relayScope) {
     }
   });
 }
+
+test("rewrites only Pirten compaction requests to the configured alternate model", () => {
+  const options = { pirtenCompactionModel: "compact-provider/compact-model" };
+  const body = {
+    model: "pirten/example-model",
+    input: [],
+    metadata: { request_kind: "compaction" },
+  };
+  const result = onRequest(body, { protocol: "responses", path: "/v1/responses", state: {}, options });
+  assert.equal(result.model, "compact-provider/compact-model");
+  assert.equal(body.model, "pirten/example-model");
+
+  for (const model of ["chatflowsai/example-model", "pirten-2/example-model", "other/pirten-model"]) {
+    assert.equal(onRequest({ ...body, model }, { protocol: "responses", path: "/v1/responses", state: {}, options }), undefined);
+  }
+  assert.equal(onRequest({ ...body, metadata: {} }, { protocol: "responses", path: "/v1/responses", state: {}, options }), undefined);
+  assert.equal(onRequest(body, { protocol: "responses", path: "/v1/responses", state: {}, options: { ...options, off: true } }), undefined);
+});
+
+test("rewrites compaction for explicitly listed Pirten routing groups only", () => {
+  const options = {
+    pirtenCompactionModel: "compact-provider/compact-model",
+    pirtenCompactionSources: ["group/example-group"],
+  };
+  const body = {
+    model: "group/example-group",
+    input: [],
+    metadata: { request_kind: "compaction" },
+  };
+  assert.equal(onRequest(body, { protocol: "responses", path: "/v1/responses", state: {}, options }).model,
+    "compact-provider/compact-model");
+  assert.equal(onRequest({ ...body, model: "group/another-group" },
+    { protocol: "responses", path: "/v1/responses", state: {}, options }), undefined);
+});
+
+test("Pirten compaction rewrite also strips the private request counter", () => {
+  const body = {
+    model: "pirten/example-model",
+    input: [],
+    metadata: { request_kind: "compaction" },
+    __magpie_turn_limit: { version: 1, attempts: 100 },
+  };
+  const result = onRequest(body, {
+    protocol: "responses",
+    path: "/v1/responses",
+    state: {},
+    options: { pirtenCompactionModel: "compact-provider/compact-model" },
+  });
+  assert.equal(result.model, "compact-provider/compact-model");
+  assert.equal(Object.hasOwn(result, "__magpie_turn_limit"), false);
+});
 
 test("relay matching rejects API-key name fragments and domains embedded in other URLs", () => {
   const providers = [

@@ -3,7 +3,7 @@
   "version": "2.2.0",
   "private": true,
   "type": "module",
-  "description": "为 ChatflowsAI、OmniAi、APIKEY、星驰提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。",
+  "description": "为 ChatflowsAI、OmniAi、APIKEY、星驰、Pirten 提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -14,7 +14,11 @@
   "magpie": {
     "name": "magpie-chat-turn-limit",
     "summary": {
-      "zh": "为 ChatflowsAI、OmniAi、APIKEY、星驰提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。"
+      "zh": "为 ChatflowsAI、OmniAi、APIKEY、星驰、Pirten 提供 Codex 原生自动压缩：达到 100 次模型请求或 100 个模型输出项时触发，支持持久计数和历史恢复。"
+    },
+    "options": {
+      "pirtenCompactionModel": "",
+      "pirtenCompactionSources": []
     },
     "middleware": "./session-turn-limit.middleware.mjs",
     "hooks": "./session-turn-limit.hooks.mjs"

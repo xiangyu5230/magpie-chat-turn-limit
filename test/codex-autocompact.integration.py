@@ -2,8 +2,9 @@
 
 No production configuration or credentials are read. The upstream is a local
 Responses fixture, while both clients are the installed real executables.
-Run with --scenario fresh, history-takeover, or model-items. All scenarios
-exercise a disposable copy of the complete plugin package supplied by --plugin.
+Run with --scenario fresh, history-takeover, model-items, or alternate-compaction.
+All scenarios exercise a disposable copy of the complete plugin package supplied
+by --plugin.
 """
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ import traceback
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDER = "chatflowsai"
 MODEL = "gpt-6-astra"
+COMPACT_PROVIDER = "compact-fixture"
+COMPACT_MODEL = "compact-model"
 THRESHOLD = 100
 MODEL_ITEM_LIMIT = 10
 MARKER = f"OFFLINE_{THRESHOLD}_TURN_MEMORY_MARKER"
@@ -111,11 +114,14 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
     assert plugin.is_dir(), "The compaction regressions require the complete plugin package"
     report["plugin_sha256_start"] = plugin_hashes(plugin)
     report["plugin_sha256"] = dict(report["plugin_sha256_start"])
+    provider = "pirten" if scenario == "alternate-compaction" else PROVIDER
     normal_boundary = MODEL_ITEM_LIMIT // 2 if scenario == "model-items" else THRESHOLD
     # Leave turnLimit unset to exercise the shipped 100-request default.
     # Multiple assistant items per reply must not mask that request boundary.
     options = {"modelItemLimit": MODEL_ITEM_LIMIT if scenario == "model-items" else 10000}
-    report.update({"scenario": scenario, "plugin_options": options,
+    if scenario == "alternate-compaction":
+        options["pirtenCompactionModel"] = f"{COMPACT_PROVIDER}/{COMPACT_MODEL}"
+    report.update({"scenario": scenario, "provider": provider, "plugin_options": options,
                    "expected_normal_before_compaction": normal_boundary})
     parent = Path(tempfile.gettempdir()).resolve()
     directory = Path(tempfile.mkdtemp(prefix="magpie-autocompact-e2e-", dir=parent))
@@ -228,7 +234,7 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
                 compact = compact_request(body) or self.path.rstrip("/").endswith("/compact")
                 number = len(requests) + 1
                 multiple_items = scenario == "model-items" or number % 4 == 0
-                row = {"number": number, "compaction": compact, "path": self.path,
+                row = {"number": number, "compaction": compact, "path": self.path, "model": body.get("model"),
                        "session_id": metadata.get("session_id"), "window_id": metadata.get("x-codex-window-id"),
                        "input_items": len(inputs) if isinstance(inputs, list) else 0,
                        "assistant_items": sum(isinstance(item, dict) and item.get("role") == "assistant" for item in inputs) if isinstance(inputs, list) else 0,
@@ -262,8 +268,12 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
             install_plugin()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        cli("provider", "add", PROVIDER, f"id={PROVIDER}", f"responses=http://127.0.0.1:{server.server_port}/v1",
+        cli("provider", "add", provider, f"id={provider}", f"responses=http://127.0.0.1:{server.server_port}/v1",
             "key=offline-fixture-only", f"models={MODEL}", "list=off", "errors=pass", "patience=off", "socket=off", "codex=as-sent")
+        if scenario == "alternate-compaction":
+            cli("provider", "add", COMPACT_PROVIDER, f"id={COMPACT_PROVIDER}",
+                f"responses=http://127.0.0.1:{server.server_port}/v1", "key=offline-compact-only",
+                f"models={COMPACT_MODEL}", "list=off", "errors=pass", "patience=off", "socket=off", "codex=as-sent")
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             gateway_port = reservation.getsockname()[1]
@@ -275,7 +285,7 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
                                         capture_output=True, text=True, encoding="utf-8", errors="replace",
                                         timeout=30, check=True, creationflags=HIDDEN)
         report["versions"]["codex"] = version_result.stdout.strip()
-        client = AppServer(f"http://127.0.0.1:{gateway_port}/v1", model=f"{PROVIDER}/{MODEL}")
+        client = AppServer(f"http://127.0.0.1:{gateway_port}/v1", model=f"{provider}/{MODEL}")
         client.start()
         report["thread_id"] = client.thread_id
         report["turns"] = turns = []
@@ -309,6 +319,9 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
         assert not mock_errors, mock_errors
         compact_rows = [row for row in requests if row["compaction"]]
         assert len(compact_rows) == 1, f"Expected one native compaction, found {len(compact_rows)}"
+        if scenario == "alternate-compaction":
+            assert compact_rows[0]["model"] == COMPACT_MODEL, f"Compaction used {compact_rows[0]['model']}, expected {COMPACT_MODEL}"
+            assert all(row["model"] == MODEL for row in requests if not row["compaction"]), "A normal request left the original model"
         assert compact_rows[0]["number"] == normal_boundary + 1, f"Compaction was request {compact_rows[0]['number']}, expected {normal_boundary + 1}"
         assert len(requests) == normal_boundary + 3, f"Expected {normal_boundary} replies + compact + two replies, found {len(requests)} requests"
         assert all(not row["compaction"] for row in requests[:normal_boundary]), f"One of the first {normal_boundary} replies compacted prematurely"
@@ -338,7 +351,8 @@ def run(plugin: Path, binary: Path, report: dict, scenario: str):
                             "multiple_assistant_items": True, "cumulative_tokens_exceed_window": normal_boundary * 10005 > 121600,
                             "counter_marker_stripped": True, "no_immediate_recompact": True,
                             "new_window_counter_1_then_2": True,
-                            "history_takeover": scenario == "history-takeover", "model_item_guard": scenario == "model-items"}
+                            "history_takeover": scenario == "history-takeover", "model_item_guard": scenario == "model-items",
+                            "alternate_compaction_model": scenario == "alternate-compaction"}
     finally:
         if client is not None:
             # The helper owns a separate TemporaryDirectory. Validate it before
@@ -360,7 +374,8 @@ def main():
     parser.add_argument("--binary", type=Path,
                         default=os.environ.get("MAGPIE_TEST_BINARY") or shutil.which("magpie"),
                         help="Magpie executable (default: MAGPIE_TEST_BINARY, then magpie on PATH)")
-    parser.add_argument("--scenario", choices=("fresh", "history-takeover", "model-items"), default="fresh")
+    parser.add_argument("--scenario", choices=("fresh", "history-takeover", "model-items", "alternate-compaction"),
+                        default="fresh")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.binary is None:

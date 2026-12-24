@@ -22,10 +22,30 @@ Codex 会在下一次普通模型采样之前执行原生压缩，然后在原�
 magpie plugin add github:xiangyu5230/magpie-chat-turn-limit
 ```
 
-**默认对 ChatflowsAI、OmniAi、APIKEY、星驰启用 100 轮压缩保护。**
+**默认对 ChatflowsAI、OmniAi、APIKEY、星驰、Pirten 启用 100 轮压缩保护。**
 同一 Codex 上下文窗口达到 **100 次普通模型请求尝试**，或历史与当前成功回复累计达到 **100 个模型输出项**时，
 插件发送压缩信号，Codex 在下一次普通模型采样前压缩并继续原聊天。工具密集时可能提前触发；100 轮不是 100 次用户发言。
 服务商按下方列出的 ID 或完整 origin 匹配；其他地址或自定义范围可通过 `magpie plugin options` 配置。
+
+如果 Pirten 不允许原生 compact，可以让插件只把 Pirten 的自动压缩请求改到另一个模型：
+
+```sh
+magpie plugin options magpie-chat-turn-limit '{"pirtenCompactionModel":"provider/model","pirtenCompactionSources":["group/group-model-id"]}'
+```
+
+也可以在 Magpie 的插件页面打开本插件的选项，页面会显示两个可填写字段：
+
+```json
+{
+  "pirtenCompactionModel": "",
+  "pirtenCompactionSources": []
+}
+```
+
+填写实际使用的模型 ID；通过路由组调用时，再把该组的完整模型 ID 加入 `pirtenCompactionSources`。
+直接请求 `pirten/...` 时不需要填写该列表。将占位符替换为实际使用的模型 ID。
+只有这些精确匹配的 compaction 请求会被改写，其他路由组和服务商不受影响。该选项对整个 Magpie 生效。
+摘要返回后，原会话继续使用原来的 Pirten 模型。留空可关闭，不需要修改全局 Codex 压缩模型。
 
 插件需要同时加载请求计数 hook 和响应 middleware，请安装完整仓库，不要只添加单个 `.mjs` 文件：
 
@@ -72,6 +92,7 @@ Magpie 内部的服务商回退不会重新进入请求 hook，不单独计数�
 | OmniAi | `omniai` | `https://sub.omniai.cc` |
 | APIKEY | `apikey`、`https-apikey-casa-v1` | `https://apikey.casa` |
 | 星驰 | `xingchi`、`xingchiapi` | `https://xingchiapi.com` |
+| Pirten | `pirten` | `https://free.pirten.com` |
 
 ID 是 Magpie 中的本地配置名，可以由用户自定义；表中的兼容别名不要求站点提供官方 preset。
 origin 是协议与主机（及非默认端口）部分，不包含 `/v1` 路径。自定义 ID 仍可通过表中的 origin 命中。
@@ -88,15 +109,17 @@ origin 是协议与主机（及非默认端口）部分，不包含 `/v1` 路径
 {
   "turnLimit": 100,
   "modelItemLimit": 100,
+  "pirtenCompactionModel": "",
+  "pirtenCompactionSources": [],
   "historyRecovery": true,
   "signalTokens": 1000000000,
   "providers": [
     "chatflowsai", "omniai", "apikey", "https-apikey-casa-v1",
-    "xingchi", "xingchiapi"
+    "xingchi", "xingchiapi", "pirten"
   ],
   "origins": [
     "https://ai.chatflowsai.com", "https://sub.omniai.cc", "https://apikey.casa",
-    "https://xingchiapi.com"
+    "https://xingchiapi.com", "https://free.pirten.com"
   ],
   "off": false
 }
